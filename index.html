@@ -283,6 +283,24 @@
                   </div>
                 </div>
 
+                <div class="side-group">
+                  <p class="side-label">Views</p>
+                  <div class="filter-list" data-views>
+                    <button class="filter is-active" type="button" data-view="inbox" aria-pressed="true">
+                      <span class="filter-name"><span class="filter-dot filter-dot--inbox"></span>Inbox</span>
+                      <span class="filter-count" data-view-count="inbox">0</span>
+                    </button>
+                    <button class="filter" type="button" data-view="snoozed" aria-pressed="false">
+                      <span class="filter-name"><span class="filter-dot filter-dot--snoozed"></span>Snoozed</span>
+                      <span class="filter-count" data-view-count="snoozed">0</span>
+                    </button>
+                    <button class="filter" type="button" data-view="archived" aria-pressed="false">
+                      <span class="filter-name"><span class="filter-dot filter-dot--archived"></span>Archived</span>
+                      <span class="filter-count" data-view-count="archived">0</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div class="side-group side-summary">
                   <p class="side-label">At a glance</p>
                   <dl class="summary-list">
@@ -332,7 +350,26 @@
                       >
                         Newest first
                       </button>
+                      <button
+                        class="mini-toggle"
+                        type="button"
+                        data-shortcuts-open
+                        aria-haspopup="dialog"
+                        title="Keyboard shortcuts"
+                      >
+                        Keys
+                      </button>
                     </div>
+                  </div>
+                </div>
+
+                <div class="selection-bar" data-selection-bar hidden>
+                  <p class="selection-count" data-selection-count>0 selected</p>
+                  <div class="selection-actions">
+                    <button class="micro-action" type="button" data-selection-archive>Archive</button>
+                    <button class="micro-action" type="button" data-selection-snooze>Snooze 3h</button>
+                    <button class="micro-action" type="button" data-selection-read>Mark read</button>
+                    <button class="micro-action" type="button" data-selection-clear>Clear</button>
                   </div>
                 </div>
 
@@ -380,6 +417,34 @@
                         <span data-detail-email>—</span>
                       </div>
                       <time class="received" data-detail-received>—</time>
+                    </div>
+
+                    <div class="message-actions" data-message-actions role="group" aria-label="Message actions">
+                      <button class="row-action" type="button" data-email-archive>Archive</button>
+                      <span class="snooze-wrap">
+                        <button
+                          class="row-action"
+                          type="button"
+                          data-email-snooze
+                          aria-haspopup="menu"
+                          aria-expanded="false"
+                        >
+                          Snooze
+                        </button>
+                        <span class="snooze-menu" data-snooze-menu role="menu" hidden>
+                          <button type="button" role="menuitem" data-snooze-preset="hours:3">
+                            In 3 hours
+                          </button>
+                          <button type="button" role="menuitem" data-snooze-preset="tomorrow">
+                            Tomorrow, 09:00
+                          </button>
+                          <button type="button" role="menuitem" data-snooze-preset="days:7">
+                            Next week
+                          </button>
+                        </span>
+                      </span>
+                      <button class="row-action" type="button" data-email-read>Mark unread</button>
+                      <span class="message-state" data-message-state hidden></span>
                     </div>
                   </header>
 
@@ -1510,6 +1575,42 @@
           <ul class="brief-plan" data-brief-plan></ul>
         </div>
         <p class="modal-note">Generated on this device from the current inbox. No network request.</p>
+      </div>
+    </dialog>
+
+    <dialog class="modal shortcuts-modal" id="shortcuts-dialog" aria-labelledby="shortcuts-dialog-title">
+      <div class="modal-inner">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">Keyboard</p>
+            <h2 id="shortcuts-dialog-title">Work the inbox without the mouse.</h2>
+          </div>
+          <button
+            class="modal-close"
+            type="button"
+            data-shortcuts-close
+            aria-label="Close keyboard shortcuts"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+              <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <dl class="shortcut-grid">
+          <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next or previous message</dd></div>
+          <div><dt><kbd>Enter</kbd> <span>or</span> <kbd>O</kbd></dt><dd>Open the selected message</dd></div>
+          <div><dt><kbd>E</kbd></dt><dd>Archive, or restore from the archive view</dd></div>
+          <div><dt><kbd>S</kbd></dt><dd>Choose a snooze time for the selected message</dd></div>
+          <div><dt><kbd>X</kbd></dt><dd>Add or remove the message from the selection</dd></div>
+          <div><dt><kbd>Shift</kbd> + click</dt><dd>Select a range of messages</dd></div>
+          <div><dt><kbd>U</kbd></dt><dd>Toggle read and unread</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>Jump to search</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Clear the selection or close the message</dd></div>
+        </dl>
+        <p class="modal-note">
+          Shortcuts work while the live inbox is on screen and you are not typing in a field.
+        </p>
       </div>
     </dialog>
 

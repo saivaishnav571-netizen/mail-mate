@@ -13,6 +13,7 @@ import {
   rewriteReply
 } from "../lib/ai.js";
 import { fetchTestInbox, parseDataset } from "../lib/dataset.js";
+import { buildCalendarFile, icsBlob } from "../lib/calendar.js";
 import { createDashboardScene } from "./dashboard-scene.js";
 import { pulseValue, replayAnimation } from "../lib/motion.js";
 import {
@@ -38,10 +39,14 @@ const CATEGORY_CLASSES = ["cat-important", "cat-academic", "cat-internship", "ca
 export function initInboxDemo(root) {
   if (!root) return;
   const dashboardScene = createDashboardScene(root.querySelector("[data-dashboard-scene]"));
-  window.addEventListener("pagehide", () => dashboardScene.destroy(), { once: true });
+  window.addEventListener("pagehide", () => {
+    dashboardScene.destroy();
+    clearTimeout(snoozeTimer);
+  }, { once: true });
 
   const els = {
     filters: root.querySelector("[data-filters]"),
+    views: root.querySelector("[data-views]"),
     list: root.querySelector("[data-list]"),
     loading: root.querySelector("[data-list-loading]"),
     empty: root.querySelector("[data-empty]"),
@@ -71,7 +76,22 @@ export function initInboxDemo(root) {
     reasons: root.querySelector("[data-detail-reasons]"),
     deadline: root.querySelector("[data-detail-deadline]"),
     deadlineNote: root.querySelector("[data-detail-deadline-note]"),
+    deadlineCalendar: root.querySelector("[data-deadline-calendar]"),
+    deadlineClear: root.querySelector("[data-deadline-clear]"),
     actions: root.querySelector("[data-detail-actions]"),
+    messageActions: root.querySelector("[data-message-actions]"),
+    archiveAction: root.querySelector("[data-email-archive]"),
+    snoozeAction: root.querySelector("[data-email-snooze]"),
+    snoozeMenu: root.querySelector("[data-snooze-menu]"),
+    readAction: root.querySelector("[data-email-read]"),
+    messageState: root.querySelector("[data-message-state]"),
+    selectionBar: root.querySelector("[data-selection-bar]"),
+    selectionCount: root.querySelector("[data-selection-count]"),
+    selectionArchive: root.querySelector("[data-selection-archive]"),
+    selectionSnooze: root.querySelector("[data-selection-snooze]"),
+    selectionRead: root.querySelector("[data-selection-read]"),
+    selectionClear: root.querySelector("[data-selection-clear]"),
+    shortcutsDialog: document.getElementById("shortcuts-dialog"),
     threadCard: root.querySelector("[data-thread-card]"),
     threadCount: root.querySelector("[data-thread-count]"),
     threadSubject: root.querySelector("[data-thread-subject]"),
@@ -156,12 +176,15 @@ export function initInboxDemo(root) {
   const reminderList = document.querySelector("[data-reminder-list]");
   const reminderEmpty = document.querySelector("[data-reminder-empty]");
   const toastEl = document.querySelector("[data-toast]");
+  const shortcutsOpen = document.querySelector("[data-shortcuts-open]");
+  const shortcutsClose = document.querySelector("[data-shortcuts-close]");
   const narrow = window.matchMedia("(max-width: 860px)");
 
   const state = {
     emails: [],
     selectedId: null,
     filter: "all",
+    view: "inbox",
     query: "",
     label: "Test inbox",
     loading: true,
@@ -176,10 +199,13 @@ export function initInboxDemo(root) {
     feedbackHydrated: false,
     listSignature: "",
     staggerUntil: 0,
-    renderedDetailId: null
+    renderedDetailId: null,
+    selected: new Set(),
+    selectAnchor: null
   };
 
   let toastTimer = 0;
+  let snoozeTimer = 0;
 
   /* ------------------------------------------------------------------ */
   /*  Data                                                              */
@@ -189,7 +215,7 @@ export function initInboxDemo(root) {
     const emails = rows.map((row) => {
       const email = triageEmail(row, DEMO_NOW, { name: "Alex" });
       if (email.analysis) email.analysis.originalCategory = email.analysis.category;
-      return { ...email, replied: false, replySent: null, sentAt: null, replyTone: "warm" };
+      return { ...email, replied: false, replySent: null, sentAt: null, replyTone: "warm", archived: false, archivedAt: null, snoozedUntil: null };
     });
     enrichInbox(emails, DEMO_NOW);
     return emails;
@@ -202,6 +228,8 @@ export function initInboxDemo(root) {
     state.feedbackHydrated = false;
     state.listSignature = "";
     state.renderedDetailId = null;
+    state.selected.clear();
+    state.selectAnchor = null;
   }
 
   async function loadTestInbox({ announce = false } = {}) {
@@ -212,6 +240,7 @@ export function initInboxDemo(root) {
       setLoading(false);
       state.label = data.label;
       state.filter = "all";
+      state.view = "inbox";
       state.query = "";
       state.semantic = false;
       state.sort = "newest";
@@ -245,6 +274,7 @@ export function initInboxDemo(root) {
     setLoading(false);
     state.label = label || "Uploaded inbox";
     state.filter = "all";
+    state.view = "inbox";
     state.query = "";
     state.semantic = false;
     state.sort = "newest";
@@ -291,27 +321,54 @@ export function initInboxDemo(root) {
   }
 
   function dueSoonCount() {
-    return state.emails.filter((email) => {
+    return visibleEmails().filter((email) => {
       const delta = deadlineDelta(email);
       return delta >= -DAY_MS && delta <= 2 * DAY_MS;
     }).length;
+  }
+
+  function isSnoozed(email) {
+    return Boolean(email.snoozedUntil && email.snoozedUntil > Date.now());
+  }
+
+  function inView(email) {
+    if (state.view === "archived") return Boolean(email.archived);
+    if (state.view === "snoozed") return isSnoozed(email);
+    return !email.archived && !isSnoozed(email);
+  }
+
+  function visibleEmails() {
+    return state.emails.filter(inView);
+  }
+
+  function viewCounts() {
+    let inbox = 0;
+    let snoozed = 0;
+    let archived = 0;
+    for (const email of state.emails) {
+      if (email.archived) archived += 1;
+      else if (isSnoozed(email)) snoozed += 1;
+      else inbox += 1;
+    }
+    return { inbox, snoozed, archived };
   }
 
   function filteredEmails() {
     const query = state.query.trim();
     const lowered = query.toLowerCase();
     state.relevance = new Map();
+    const base = visibleEmails();
 
     let results;
     if (query && state.semantic && state.searchIndex) {
       const matches = semanticSearch(state.searchIndex, query);
       for (const match of matches) state.relevance.set(match.email.id, match.score);
-      results = matches.map((match) => match.email);
+      results = matches.map((match) => match.email).filter(inView);
       if (!results.length) {
-        results = state.emails.filter((email) => matchesQuery(email, lowered));
+        results = base.filter((email) => matchesQuery(email, lowered));
       }
     } else {
-      results = state.emails.filter((email) => matchesQuery(email, lowered));
+      results = base.filter((email) => matchesQuery(email, lowered));
     }
 
     results = results.filter((email) => state.filter === "all" || email.analysis.category === state.filter);
@@ -341,6 +398,17 @@ export function initInboxDemo(root) {
   }
 
   function categoryCounts() {
+    return visibleEmails().reduce(
+      (counts, email) => {
+        counts[email.analysis.category] += 1;
+        counts.all += 1;
+        return counts;
+      },
+      { all: 0, important: 0, academic: 0, internship: 0, personal: 0, spam: 0 }
+    );
+  }
+
+  function allCategoryCounts() {
     return state.emails.reduce(
       (counts, email) => {
         counts[email.analysis.category] += 1;
@@ -365,7 +433,8 @@ export function initInboxDemo(root) {
     renderDetail();
     renderReminderCount();
     renderStatus();
-    const counts = categoryCounts();
+    renderSelectionBar();
+    const counts = allCategoryCounts();
     dashboardScene.updateCounts([counts.important, counts.academic, counts.internship, counts.personal, counts.spam]);
     root.querySelector("[data-dashboard-total]")?.replaceChildren(String(counts.all));
     root.querySelector("[data-dashboard-unread]")?.replaceChildren(String(state.emails.filter((email) => !email.read).length));
@@ -397,6 +466,10 @@ export function initInboxDemo(root) {
 
   function resultLabel() {
     const count = filteredEmails().length;
+    if (!state.query.trim()) {
+      if (state.view === "snoozed") return `${count} snoozed`;
+      if (state.view === "archived") return `${count} archived`;
+    }
     if (state.query.trim()) {
       if (state.semantic) return `${count} semantic match${count === 1 ? "" : "es"}`;
       return `${count} matching`;
@@ -416,13 +489,24 @@ export function initInboxDemo(root) {
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     });
+
+    const views = viewCounts();
+    root.querySelectorAll("[data-view-count]").forEach((node) => {
+      node.textContent = String(views[node.dataset.viewCount] ?? 0);
+    });
+    root.querySelectorAll("[data-view]").forEach((button) => {
+      const active = button.dataset.view === state.view;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
   }
 
   function renderStats() {
-    const unread = state.emails.filter((email) => !email.read).length;
-    const drafts = state.emails.filter((email) => email.reply && !email.replied).length;
-    const replied = state.emails.filter((email) => email.replied).length;
-    const focus = state.emails.filter(
+    const visible = visibleEmails();
+    const unread = visible.filter((email) => !email.read).length;
+    const drafts = visible.filter((email) => email.reply && !email.replied).length;
+    const replied = visible.filter((email) => email.replied).length;
+    const focus = visible.filter(
       (email) => email.analysis.category !== "spam" && !email.replied && email.ai.priority.score >= 60
     ).length;
     setStat(els.statUnread, unread);
@@ -470,10 +554,18 @@ export function initInboxDemo(root) {
       } else if (state.query.trim()) {
         els.emptyTitle.textContent = "Nothing matches that search.";
         els.emptyCopy.textContent = "Try a sender, a subject, or a word from the message.";
+      } else if (state.view === "snoozed") {
+        els.emptyTitle.textContent = "Nothing is snoozed.";
+        els.emptyCopy.textContent = "Snooze a message to hide it until later. It returns on its own.";
+      } else if (state.view === "archived") {
+        els.emptyTitle.textContent = "The archive is empty.";
+        els.emptyCopy.textContent = "Archive a message to clear it out of the inbox without losing it.";
       } else if (state.filter !== "all") {
         els.emptyTitle.textContent = `No ${CATEGORY_BY_ID[state.filter].label.toLowerCase()} messages.`;
         els.emptyCopy.textContent = "Choose another bucket or clear the search.";
       }
+      renderSelectionBar();
+      scheduleSnoozeTick();
       return;
     }
 
@@ -495,14 +587,28 @@ export function initInboxDemo(root) {
       // hydration) does not clip the entrance animation mid-flight.
       els.list.classList.remove("is-stagger");
     }
+
+    renderSelectionBar();
+    scheduleSnoozeTick();
   }
 
   function createMailItem(email) {
     const item = document.createElement("li");
+    item.className = "mail-row";
     const button = document.createElement("button");
     const category = email.analysis.category;
     const due = deadlineDelta(email);
     const isSoon = due >= -DAY_MS && due <= 2 * DAY_MS;
+    const checked = state.selected.has(email.id);
+
+    item.classList.toggle("is-checked", checked);
+
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "mail-check";
+    check.dataset.checkId = email.id;
+    check.checked = checked;
+    check.setAttribute("aria-label", `Select “${email.subject}”`);
 
     button.type = "button";
     button.className = `mail-item cat-${category}`;
@@ -577,8 +683,20 @@ export function initInboxDemo(root) {
     replied.textContent = "Replied";
     tags.append(replied);
 
+    if (email.archived) {
+      const archivedTag = document.createElement("span");
+      archivedTag.className = "mail-state is-archived";
+      archivedTag.textContent = "Archived";
+      tags.append(archivedTag);
+    } else if (isSnoozed(email)) {
+      const snoozeTag = document.createElement("span");
+      snoozeTag.className = "mail-state is-snoozed";
+      snoozeTag.textContent = `Returns ${snoozeRemaining(email)}`;
+      tags.append(snoozeTag);
+    }
+
     button.append(unread, top, subject, snippet, tags);
-    item.append(button);
+    item.append(check, button);
     return item;
   }
 
@@ -653,6 +771,7 @@ export function initInboxDemo(root) {
     );
 
     renderDeadline(email);
+    renderMessageActions(email);
     renderActions(email);
     renderAI(email);
     renderThread(email);
@@ -1237,6 +1356,8 @@ export function initInboxDemo(root) {
   function renderDeadline(email) {
     els.deadline.classList.remove("is-soon", "is-none");
     const deadline = email.deadline;
+    if (els.deadlineCalendar) els.deadlineCalendar.hidden = !deadline;
+    if (els.deadlineClear) els.deadlineClear.hidden = !deadline;
     if (!deadline) {
       els.deadline.textContent = "None found";
       els.deadline.classList.add("is-none");
@@ -1292,6 +1413,318 @@ export function initInboxDemo(root) {
     els.reply.readOnly = replied;
     els.reply.value = email.replySent || email.reply || "";
     els.reply.setAttribute("aria-label", `Reply draft for ${email.from.name}`);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Actionable inbox: archive, snooze, selection, calendar            */
+  /* ------------------------------------------------------------------ */
+
+  function snoozeRemaining(email) {
+    const ms = (email.snoozedUntil ?? 0) - Date.now();
+    if (ms <= 0) return "now";
+    const minutes = Math.max(1, Math.round(ms / 60000));
+    if (minutes < 60) return `in ${minutes}m`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `in ${hours}h`;
+    const days = Math.round(hours / 24);
+    return `in ${days} day${days === 1 ? "" : "s"}`;
+  }
+
+  function formatSnoozeTarget(date) {
+    const time = new Intl.DateTimeFormat("en-GB", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true
+    }).format(date);
+    const today = new Date();
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const sameDay = (a, b) =>
+      a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    if (sameDay(date, today)) return `${time} today`;
+    if (sameDay(date, tomorrow)) return `${time} tomorrow`;
+    return new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true
+    }).format(date);
+  }
+
+  function snoozeTarget(preset) {
+    const now = new Date();
+    if (preset === "hours:3") return new Date(now.getTime() + 3 * 60 * 60 * 1000);
+    const target = new Date(now);
+    if (preset === "tomorrow") {
+      target.setDate(target.getDate() + 1);
+      target.setHours(9, 0, 0, 0);
+      return target;
+    }
+    if (preset === "days:7") {
+      target.setDate(target.getDate() + 7);
+      target.setHours(9, 0, 0, 0);
+      return target;
+    }
+    return new Date(now.getTime() + 3 * 60 * 60 * 1000);
+  }
+
+  function closeSnoozeMenu({ restoreFocus = false } = {}) {
+    if (!els.snoozeMenu || els.snoozeMenu.hidden) return;
+    els.snoozeMenu.hidden = true;
+    els.snoozeAction?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) els.snoozeAction?.focus();
+  }
+
+  function openSnoozeMenu() {
+    const email = selectedEmail();
+    if (!email || email.archived || !els.snoozeMenu) return;
+    els.snoozeMenu.hidden = false;
+    els.snoozeAction?.setAttribute("aria-expanded", "true");
+    els.snoozeMenu.querySelector("[role='menuitem']")?.focus();
+  }
+
+  function renderMessageActions(email) {
+    const snoozed = isSnoozed(email);
+    const archived = Boolean(email.archived);
+
+    if (els.archiveAction) {
+      els.archiveAction.textContent = archived ? "Restore" : "Archive";
+      els.archiveAction.title = archived
+        ? "Return this message to the inbox"
+        : "Move this message out of the inbox without deleting it";
+    }
+
+    if (els.snoozeAction) {
+      els.snoozeAction.hidden = archived;
+      els.snoozeAction.textContent = snoozed ? "Wake now" : "Snooze";
+      els.snoozeAction.setAttribute("aria-expanded", "false");
+      els.snoozeAction.title = snoozed ? "Bring this message back now" : "Hide this message until later";
+    }
+
+    closeSnoozeMenu();
+
+    if (els.readAction) {
+      els.readAction.textContent = email.read ? "Mark unread" : "Mark read";
+    }
+
+    if (els.messageState) {
+      els.messageState.hidden = !archived && !snoozed;
+      els.messageState.textContent = archived
+        ? "Archived"
+        : `Snoozed · returns ${snoozeRemaining(email)}`;
+    }
+  }
+
+  function renderSelectionBar() {
+    if (!els.selectionBar) return;
+    const count = state.selected.size;
+    els.selectionBar.hidden = count === 0;
+    els.selectionCount.textContent = `${count} selected`;
+    if (els.selectionArchive) {
+      els.selectionArchive.textContent = state.view === "archived" ? "Restore" : "Archive";
+    }
+    els.list.classList.toggle("is-selecting", count > 0);
+  }
+
+  function paintSelection() {
+    els.list.querySelectorAll("[data-check-id]").forEach((check) => {
+      const on = state.selected.has(check.dataset.checkId);
+      check.checked = on;
+      check.closest(".mail-row")?.classList.toggle("is-checked", on);
+    });
+    renderSelectionBar();
+  }
+
+  function toggleSelection(id, { range = false, value = null } = {}) {
+    const list = filteredEmails();
+    const index = list.findIndex((email) => email.id === id);
+    if (index === -1) return;
+
+    const anchorId = state.selectAnchor;
+    const anchorIndex = anchorId ? list.findIndex((email) => email.id === anchorId) : -1;
+
+    if (range && anchorIndex !== -1) {
+      const next = value !== null ? value : true;
+      const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex];
+      for (let i = from; i <= to; i += 1) {
+        if (next) state.selected.add(list[i].id);
+        else state.selected.delete(list[i].id);
+      }
+    } else if (value === null) {
+      if (state.selected.has(id)) state.selected.delete(id);
+      else state.selected.add(id);
+    } else if (value) {
+      state.selected.add(id);
+    } else {
+      state.selected.delete(id);
+    }
+
+    state.selectAnchor = id;
+    paintSelection();
+  }
+
+  function clearSelection() {
+    if (!state.selected.size) return;
+    state.selected.clear();
+    state.selectAnchor = null;
+    paintSelection();
+  }
+
+  function selectedEmails() {
+    return state.emails.filter((email) => state.selected.has(email.id));
+  }
+
+  function setArchived(emails, { restore = false } = {}) {
+    if (!emails.length) return;
+    const previous = emails.map((email) => ({
+      email,
+      archived: email.archived,
+      archivedAt: email.archivedAt,
+      snoozedUntil: email.snoozedUntil,
+      picked: state.selected.has(email.id)
+    }));
+
+    for (const email of emails) {
+      email.archived = !restore;
+      email.archivedAt = restore ? null : DEMO_NOW.toISOString();
+      if (!restore) email.snoozedUntil = null;
+    }
+
+    state.selected.clear();
+    state.selectAnchor = null;
+    ensureSelectionVisible();
+    renderAll();
+
+    const count = emails.length;
+    toast(`${restore ? "Restored" : "Archived"} ${count} message${count === 1 ? "" : "s"}.`, {
+      label: "Undo",
+      run: () => {
+        for (const row of previous) {
+          row.email.archived = row.archived;
+          row.email.archivedAt = row.archivedAt;
+          row.email.snoozedUntil = row.snoozedUntil;
+          if (row.picked) state.selected.add(row.email.id);
+        }
+        ensureSelectionVisible();
+        renderAll();
+      }
+    });
+  }
+
+  function snoozeEmails(list, until) {
+    const emails = list.filter((email) => !email.archived);
+    if (!emails.length) return;
+    const previous = emails.map((email) => ({ email, until: email.snoozedUntil }));
+    for (const email of emails) email.snoozedUntil = until.getTime();
+
+    state.selected.clear();
+    state.selectAnchor = null;
+    ensureSelectionVisible();
+    renderAll();
+
+    const count = emails.length;
+    toast(
+      `Snoozed ${count} message${count === 1 ? "" : "s"} until ${formatSnoozeTarget(until)}.`,
+      {
+        label: "Undo",
+        run: () => {
+          for (const row of previous) row.email.snoozedUntil = row.until;
+          ensureSelectionVisible();
+          renderAll();
+        }
+      }
+    );
+  }
+
+  function wakeEmail(email) {
+    if (!email?.snoozedUntil) return;
+    const previous = email.snoozedUntil;
+    email.snoozedUntil = null;
+    renderAll();
+    toast("Message returned to the inbox.", {
+      label: "Undo",
+      run: () => {
+        email.snoozedUntil = previous;
+        ensureSelectionVisible();
+        renderAll();
+      }
+    });
+  }
+
+  function toggleRead(email) {
+    email.read = !email.read;
+    renderAll();
+    toast(email.read ? "Marked as read." : "Marked as unread.");
+  }
+
+  function exportDeadline(email) {
+    const file = buildCalendarFile(email, { now: DEMO_NOW });
+    if (!file) {
+      toast("No deadline to export for this message.");
+      return;
+    }
+    downloadBlob(icsBlob(file.content), file.filename);
+    toast(`Calendar file downloaded: ${file.filename}`);
+  }
+
+  function clearDeadline(email) {
+    const deadline = email.deadline;
+    if (!deadline) return;
+    const reminder = email.reminder;
+    const analysisDeadline = email.analysis?.deadline ?? null;
+
+    email.deadline = null;
+    if (email.analysis) email.analysis.deadline = null;
+    if (email.reminder && !email.reminder.done) email.reminder = null;
+
+    ensureSelectionVisible();
+    renderAll();
+    toast("Deadline cleared for this message.", {
+      label: "Undo",
+      run: () => {
+        email.deadline = deadline;
+        if (email.analysis) email.analysis.deadline = analysisDeadline || deadline;
+        email.reminder = reminder;
+        renderAll();
+      }
+    });
+  }
+
+  function focusRow(id) {
+    const row = els.list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveSelection(delta) {
+    const list = filteredEmails();
+    if (!list.length) return;
+    const index = list.findIndex((email) => email.id === state.selectedId);
+    const nextIndex = index === -1 ? 0 : Math.min(list.length - 1, Math.max(0, index + delta));
+    const next = list[nextIndex];
+    state.selectedId = next.id;
+    renderList();
+    renderDetail();
+    els.resultCount.textContent = resultLabel();
+    focusRow(next.id);
+  }
+
+  function scheduleSnoozeTick() {
+    clearTimeout(snoozeTimer);
+    const now = Date.now();
+    let next = Infinity;
+    for (const email of state.emails) {
+      if (email.snoozedUntil && email.snoozedUntil > now) next = Math.min(next, email.snoozedUntil);
+    }
+    if (!Number.isFinite(next)) return;
+    const delay = Math.max(500, Math.min(next - now + 250, 2147483647));
+    snoozeTimer = window.setTimeout(() => {
+      ensureSelectionVisible();
+      renderAll();
+    }, delay);
   }
 
   function initials(name) {
@@ -1356,11 +1789,25 @@ export function initInboxDemo(root) {
   }
 
   function setFilter(category) {
+    state.view = "inbox";
     state.filter = category;
     ensureSelectionVisible();
     renderFilters();
     renderList();
     renderDetail();
+    renderStats();
+    els.resultCount.textContent = resultLabel();
+  }
+
+  function setView(view) {
+    if (!["inbox", "snoozed", "archived"].includes(view)) return;
+    state.view = view;
+    if (view !== "inbox") state.filter = "all";
+    ensureSelectionVisible();
+    renderFilters();
+    renderList();
+    renderDetail();
+    renderStats();
     els.resultCount.textContent = resultLabel();
   }
 
@@ -1368,6 +1815,12 @@ export function initInboxDemo(root) {
     const button = event.target.closest("[data-category]");
     if (!button) return;
     setFilter(button.dataset.category);
+  });
+
+  els.views?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-view]");
+    if (!button) return;
+    setView(button.dataset.view);
   });
 
   els.search?.addEventListener("input", () => {
@@ -1390,8 +1843,25 @@ export function initInboxDemo(root) {
   els.retry?.addEventListener("click", () => loadTestInbox());
 
   els.list?.addEventListener("click", (event) => {
+    const check = event.target.closest("[data-check-id]");
+    if (check) {
+      event.preventDefault();
+      toggleSelection(check.dataset.checkId, {
+        range: event.shiftKey,
+        value: !check.checked
+      });
+      return;
+    }
+
     const button = event.target.closest("[data-id]");
     if (!button) return;
+
+    if (event.shiftKey || event.metaKey || event.ctrlKey) {
+      event.preventDefault();
+      toggleSelection(button.dataset.id, { range: event.shiftKey });
+      return;
+    }
+
     selectEmail(button.dataset.id, { markRead: true, openOverlay: true });
   });
 
@@ -1419,6 +1889,193 @@ export function initInboxDemo(root) {
     renderDetail();
     els.resultCount.textContent = resultLabel();
     toast(state.sort === "priority" ? "Sorted by AI priority." : "Sorted by newest first.");
+  });
+
+  /* ------------------------------------------------------------------ */
+  /*  Interaction: archive, snooze, selection, calendar                 */
+  /* ------------------------------------------------------------------ */
+
+  els.archiveAction?.addEventListener("click", () => {
+    const email = selectedEmail();
+    if (!email) return;
+    setArchived([email], { restore: Boolean(email.archived) });
+  });
+
+  els.snoozeAction?.addEventListener("click", () => {
+    const email = selectedEmail();
+    if (!email) return;
+    if (isSnoozed(email)) {
+      wakeEmail(email);
+      return;
+    }
+    if (!els.snoozeMenu.hidden) closeSnoozeMenu({ restoreFocus: true });
+    else openSnoozeMenu();
+  });
+
+  els.snoozeMenu?.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-snooze-preset]");
+    if (!option) return;
+    const email = selectedEmail();
+    if (!email) return;
+    closeSnoozeMenu();
+    snoozeEmails([email], snoozeTarget(option.dataset.snoozePreset));
+  });
+
+  els.snoozeMenu?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSnoozeMenu({ restoreFocus: true });
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = Array.from(els.snoozeMenu.querySelectorAll("[role='menuitem']"));
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    const next =
+      event.key === "ArrowDown"
+        ? (index + 1) % items.length
+        : (index - 1 + items.length) % items.length;
+    items[next].focus();
+  });
+
+  document.addEventListener("click", (event) => {
+    if (!els.snoozeMenu || els.snoozeMenu.hidden) return;
+    if (event.target.closest(".snooze-wrap")) return;
+    closeSnoozeMenu();
+  });
+
+  els.readAction?.addEventListener("click", () => {
+    const email = selectedEmail();
+    if (email) toggleRead(email);
+  });
+
+  els.deadlineCalendar?.addEventListener("click", () => {
+    const email = selectedEmail();
+    if (email) exportDeadline(email);
+  });
+
+  els.deadlineClear?.addEventListener("click", () => {
+    const email = selectedEmail();
+    if (email) clearDeadline(email);
+  });
+
+  els.selectionArchive?.addEventListener("click", () =>
+    setArchived(selectedEmails(), { restore: state.view === "archived" })
+  );
+
+  els.selectionSnooze?.addEventListener("click", () =>
+    snoozeEmails(selectedEmails(), snoozeTarget("hours:3"))
+  );
+
+  els.selectionRead?.addEventListener("click", () => {
+    const emails = selectedEmails();
+    if (!emails.length) return;
+    for (const email of emails) email.read = true;
+    state.selected.clear();
+    state.selectAnchor = null;
+    renderAll();
+    toast(`Marked ${emails.length} message${emails.length === 1 ? "" : "s"} as read.`);
+  });
+
+  els.selectionClear?.addEventListener("click", clearSelection);
+
+  shortcutsOpen?.addEventListener("click", () => openDialog(els.shortcutsDialog));
+  shortcutsClose?.addEventListener("click", () => closeDialog(els.shortcutsDialog));
+
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (document.querySelector("dialog[open]")) return;
+
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (/^(input|textarea|select)$/i.test(target.tagName) || target.isContentEditable)
+    ) {
+      return;
+    }
+
+    const scope = document.getElementById("demo");
+    if (!scope) return;
+    const rect = scope.getBoundingClientRect();
+    const inView = rect.top < window.innerHeight * 0.72 && rect.bottom > 80;
+    if (!inView) return;
+
+    const active = document.activeElement;
+    const inside = active instanceof Node && scope.contains(active);
+
+    // Arrows only take over once the inbox already has focus, so ordinary
+    // page scrolling still works while the demo is on screen.
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!inside) return;
+      event.preventDefault();
+      moveSelection(event.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+
+    switch (event.key) {
+      case "j":
+      case "J":
+        event.preventDefault();
+        moveSelection(1);
+        break;
+      case "k":
+      case "K":
+        event.preventDefault();
+        moveSelection(-1);
+        break;
+      case "o":
+      case "O": {
+        const email = selectedEmail();
+        if (!email) return;
+        event.preventDefault();
+        selectEmail(email.id, { markRead: true, openOverlay: true });
+        break;
+      }
+      case "e":
+      case "E": {
+        const email = selectedEmail();
+        if (!email) return;
+        event.preventDefault();
+        setArchived([email], { restore: Boolean(email.archived) });
+        break;
+      }
+      case "s":
+      case "S": {
+        const email = selectedEmail();
+        if (!email || email.archived) return;
+        event.preventDefault();
+        openSnoozeMenu();
+        break;
+      }
+      case "x":
+      case "X":
+        if (!state.selectedId) return;
+        event.preventDefault();
+        toggleSelection(state.selectedId);
+        break;
+      case "u":
+      case "U": {
+        const email = selectedEmail();
+        if (!email) return;
+        event.preventDefault();
+        toggleRead(email);
+        break;
+      }
+      case "?": {
+        event.preventDefault();
+        openDialog(els.shortcutsDialog);
+        break;
+      }
+      case "Escape":
+        if (!state.selected.size) return;
+        event.preventDefault();
+        clearSelection();
+        break;
+      default:
+        break;
+    }
   });
 
   /* ------------------------------------------------------------------ */
@@ -2073,17 +2730,39 @@ export function initInboxDemo(root) {
     });
   });
 
-  function toast(message) {
+  function toast(message, action = null) {
     if (!toastEl) return;
-    toastEl.textContent = message;
-    toastEl.classList.add("is-visible");
     clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => toastEl.classList.remove("is-visible"), 4400);
+
+    const text = document.createElement("span");
+    text.className = "toast-message";
+    text.textContent = message;
+    toastEl.replaceChildren(text);
+
+    if (action?.run) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "toast-action";
+      button.dataset.toastAction = "undo";
+      button.textContent = action.label || "Undo";
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        hideToast();
+        action.run();
+      });
+      toastEl.append(button);
+    }
+
+    toastEl.classList.add("is-visible");
+    toastTimer = window.setTimeout(hideToast, action?.run ? 7000 : 4400);
   }
 
-  document.querySelector("[data-toast]")?.addEventListener("click", () => {
-    toastEl.classList.remove("is-visible");
-  });
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastEl?.classList.remove("is-visible");
+  }
+
+  document.querySelector("[data-toast]")?.addEventListener("click", hideToast);
 
   updateFilterButtons();
   renderReminderCount();
@@ -2092,6 +2771,11 @@ export function initInboxDemo(root) {
   function updateFilterButtons() {
     root.querySelectorAll("[data-category]").forEach((button) => {
       const active = button.dataset.category === state.filter;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    root.querySelectorAll("[data-view]").forEach((button) => {
+      const active = button.dataset.view === state.view;
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     });

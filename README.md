@@ -15,9 +15,9 @@ MailMate is an interactive email-triage demo built with Three.js, vanilla JavaSc
 - Searches by meaning with TF-IDF vectors instead of exact keywords
 - Summarises long messages and recommends related mail
 - Groups conversations into threads with an on-device summary, participants, timeline, interview slot and preparation actions
+- Archives and snoozes messages, with separate inbox, snoozed and archived views, plus a keyboard-first triage layer and undo on every action
+- Exports an extracted deadline as a downloadable iCalendar (`.ics`) file, and lets you clear a deadline that was wrong
 - Rewrites a reply in warm, concise, or formal tone
-- Generates a daily brief with a ranked focus list and a plan
-- Requires a checked consent box before every simulated send
 - Logs sends on the page only; no email leaves the browser
 - Imports JSON or CSV files locally through the File API
 - Includes filter, search, reminder, reset, and mobile detail-overlay flows
