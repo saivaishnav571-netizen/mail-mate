@@ -7,10 +7,19 @@ dist/
 
 # local visual-review artifacts
 shots/
+capture/
+capture-*/
 
 # test output
 playwright-report/
 test-results/
+test-out*.txt
+test-output*.txt
+
+# local scratch: deck sources, generated slide exports, video scaffolds
+.ppt-sources/
+projects/
+mailmate-v2/
 
 # logs and local environment
 *.log
