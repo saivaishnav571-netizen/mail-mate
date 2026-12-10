@@ -281,9 +281,9 @@ export function classifyEmail(email) {
   // "exclusive", "selected", "webinar", "unsubscribe", or "invoice" alone
   // are not enough to send legitimate mail to Spam.
   const strongSpamSignals = new Set([
-    "you have won", "gift card", "wire transfer", "redelivery fee",
-    "parcel is held", "risk-free", "crypto", "bitcoin", "act now",
-    "prize", "lottery", "verify payment", "guaranteed", "10x"
+    "you have won", "gift card", "wire transfer", "invoice attached",
+    "redelivery fee", "parcel is held", "risk-free", "crypto", "bitcoin",
+    "act now", "prize", "lottery", "verify payment", "guaranteed", "10x"
   ]);
   const strongSpamCount = matches.spam.filter((term) => strongSpamSignals.has(term)).length;
   const veryStrongSpamSignals = new Set([
